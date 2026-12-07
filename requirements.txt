@@ -1,2 +1,8 @@
-# Sentinel uses the Python standard library.
-# No external packages are required.
+# Sentinel - Rule-Based Computer Diagnostic Assistant
+# Recommended environment: Python 3.11 or later.
+# Full hardware diagnostics: Windows 10/11 with Windows PowerShell (powershell.exe),
+# CIM/WMI providers and Windows performance counters available.
+# Hardware readings depend on device and provider support.
+# Python standard library only: re, json, platform, subprocess, difflib.
+# No third-party Python packages are required.
+# Run: python sentinel.py
