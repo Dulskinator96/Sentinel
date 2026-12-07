@@ -258,6 +258,81 @@ def context_guidance(category, data, description):
         print("Sentinel: Reliable CPU/GPU temperatures are not available through this inventory. Do not infer overheating from CPU utilization.")
 
 
+
+def performance_samples():
+    """Collect three independent Windows counter snapshots, two seconds apart."""
+    if platform.system() != "Windows":
+        return {}, "Performance counters require Windows."
+    script = r"""
+$ErrorActionPreference='Stop'
+$samples = @(for ($i=0; $i -lt 3; $i++) {
+    $cpu = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'"
+    $mem = Get-CimInstance Win32_OperatingSystem
+    $disks = @(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | Where-Object Name -ne '_Total' | Select-Object Name,PercentIdleTime,AvgDiskQueueLength)
+    [ordered]@{cpu=$cpu.PercentProcessorTime; memory=(100*(1-$mem.FreePhysicalMemory/$mem.TotalVisibleMemorySize)); disks=$disks}
+    if ($i -lt 2) { Start-Sleep -Seconds 2 }
+})
+$media = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object FriendlyName,MediaType,DeviceId)
+$system = Get-CimInstance Win32_OperatingSystem | Select-Object SystemDrive
+$mapping = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter | Select-Object DiskNumber,DriveLetter)
+$processes = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object {$_.Name -notin @('_Total','Idle')} | Sort-Object PercentProcessorTime -Descending | Select-Object -First 5 Name,PercentProcessorTime,WorkingSetPrivate)
+[ordered]@{samples=$samples; media=$media; system=$system; mapping=$mapping; processes=$processes} | ConvertTo-Json -Depth 6 -Compress
+"""
+    try:
+        p = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",
+                            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "+script],
+                           capture_output=True,encoding="utf-8",errors="replace",timeout=35)
+        if p.returncode:
+            return {}, "Performance counter query failed."
+        result = json.loads(p.stdout)
+        return (result, "Three short-window samples collected.") if isinstance(result,dict) else ({}, "Invalid counter data.")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}, "Performance counters unavailable."
+
+def evaluate_performance(data):
+    """Return evidence-based findings and only questions not resolved by evidence."""
+    samples = rows(data, "samples")
+    findings, questions = [], []
+    def evaluate(label, values, threshold, question, action):
+        if len(values) != 3 or any(not isinstance(v,(int,float)) or not 0 <= v <= 100 for v in values):
+            findings.append(label + ": insufficient measurements.")
+            questions.append((question, action))
+        elif all(v >= threshold for v in values):
+            findings.append(f"{label}: {values}; repeatedly high. {action}")
+        else:
+            findings.append(f"{label}: {values}; threshold not sustained in this short window. Intermittent pressure remains possible.")
+    evaluate("CPU (%)",[x.get("cpu") for x in samples],85,
+             "Is CPU utilization unusually high in Task Manager?",
+             "Inspect Task Manager > Processes sorted by CPU.")
+    evaluate("Memory (%)",[x.get("memory") for x in samples],85,
+             "Is memory utilization unusually high?",
+             "Inspect Task Manager > Processes sorted by Memory; save work before closing unnecessary apps.")
+    names = sorted({d.get("Name") for x in samples for d in rows(x,"disks") if isinstance(d.get("Name"),str)})
+    if not names:
+        questions.append(("Is disk utilization consistently near 100 percent?","Inspect Task Manager > Performance > Disk and Processes sorted by Disk."))
+    for name in names:
+        values = []
+        for sample in samples:
+            matches = [d for d in rows(sample,"disks") if d.get("Name")==name]
+            idle = matches[0].get("PercentIdleTime") if matches else None
+            values.append(round(100-idle,1) if isinstance(idle,(int,float)) and 0<=idle<=100 else None)
+        evaluate("Disk "+name+" active time (%)",values,90,
+                 "Is disk "+name+" consistently busy?",
+                 "Inspect disk response time and processes sorted by Disk in Task Manager.")
+    system = rows(data,"system")
+    drive = system[0].get("SystemDrive") if system else None
+    if drive:
+        findings.append("Windows system drive: "+str(drive))
+    for disk in rows(data,"media"):
+        findings.append("Physical disk: "+str(disk.get("FriendlyName"))+"; media: "+str(disk.get("MediaType")))
+    for part in rows(data,"mapping"):
+        findings.append("Partition mapping: disk "+str(part.get("DiskNumber"))+" -> "+str(part.get("DriveLetter"))+":")
+    # PhysicalDisk DeviceId is not assumed equivalent to Get-Disk Number.
+    for proc in rows(data,"processes"):
+        findings.append("Process counter: "+str(proc.get("Name"))+"; CPU counter="+str(proc.get("PercentProcessorTime"))+" (may exceed 100 on multicore systems).")
+    return findings, questions
+
+
 def classify(text):
     """Identify matching categories without silently resolving ambiguity."""
     matches = []
@@ -344,6 +419,7 @@ def main():
         elif text == "status":
             print(f"Category: {category or 'Not selected'}")
             print(f"Diagnostic step: {index + 1 if category else 0}")
+            print("Pending concerns: " + (", ".join(pending) or "None"))
             print(f"Recommendation: {recommendation or 'None'}")
             continue
 
@@ -380,6 +456,20 @@ def main():
                 checks.insert(0, checks.pop(preferred))
                 print(f"Sentinel: Investigating {category}.")
                 context_guidance(category, data, original)
+                if category == "System Performance":
+                    print("Sentinel: Sampling CPU, memory and disk activity; please wait.")
+                    measured, message = performance_samples()
+                    print("Sentinel:", message)
+                    findings, checks = evaluate_performance(measured)
+                    for finding in findings:
+                        print("Sentinel:", finding)
+                    if not checks:
+                        print("Sentinel: No additional utilization questions are necessary for this sample window.")
+                        print("Sentinel: If slowness persists, reproduce it and repeat the investigation. Check startup apps and disk response time; no root cause is confirmed by these readings alone.")
+                        recommendation = "Review the measured findings and repeat under the affected workload."
+                        awaiting_resolution = True
+                        print("Sentinel: Did the guidance resolve the problem?")
+                        continue
                 print("Sentinel:", checks[index][0])
 
             elif len(matches) > 1:
