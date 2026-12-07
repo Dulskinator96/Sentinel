@@ -105,7 +105,7 @@ RULES = {
         ]
     },
     "Display Brightness": {
-        "keywords": ("brightness", "brighteness", "bright", "dim", "dark", "contrast", "backlight", "glare", "dazzling", "brighter", "dimmer"),
+        "keywords": ("brightness", "bright", "dim", "dark", "contrast", "backlight", "glare", "dazzling", "brighter", "dimmer"),
         "checks": [
             ("Is the screen too bright?", "Lower brightness in Windows Settings > System > Display, or use the monitor controls."),
             ("Is the screen too dim?", "Increase brightness in Display settings or on the monitor."),
@@ -333,8 +333,28 @@ def evaluate_performance(data):
     return findings, questions
 
 
+def normalize_keywords(text):
+    """Correct only unambiguous, close matches to supported symptom words."""
+    from difflib import SequenceMatcher
+    vocabulary = {word for rule in RULES.values() for word in rule["keywords"]
+                  if word.isalpha() and len(word) >= 5}
+    def correct(match):
+        token = match.group()
+        if token in vocabulary or len(token) < 5:
+            return token
+        scores = sorted(((SequenceMatcher(None, token, word).ratio(), word)
+                         for word in vocabulary if abs(len(token)-len(word)) <= 2
+                         and token[0] == word[0]), reverse=True)
+        if scores and scores[0][0] >= 0.84 and (len(scores) == 1 or
+                scores[0][0] - scores[1][0] >= 0.04):
+            return scores[0][1]
+        return token
+    return re.sub(r"\b[a-z]+\b", correct, text.lower())
+
+
 def classify(text):
     """Identify matching categories without silently resolving ambiguity."""
+    text = normalize_keywords(text)
     matches = []
 
     for category, data in RULES.items():
@@ -352,6 +372,7 @@ def classify(text):
 
 def preferred_check(category, text):
     """Start with the condition most directly described by the user."""
+    text = normalize_keywords(text)
     patterns = {
         "Display Brightness": (r"\b(too dim|too dark|brighter|increase brightness|raise brightness)\b",),
         "Audio and Sound": (r"\b(too quiet|silent|no sound|no audio|muted|louder|quieter than usual|cannot hear|can't hear)\b",),
