@@ -1,24 +1,24 @@
-# Sentinel — Computer Diagnostic Assistant
+# Sentinel: Computer Diagnostic Assistant
 
 **Student:** Daniel Dulsky  
 **Course:** Artificial Intelligence  
-**Assignment:** 2.3 — Building a Rule-Based AI System with Python
+**Assignment:** 2.3: Building a Rule-Based AI System with Python
 
-## Part 1 — AI-Assisted Brainstorming
+## Part 1: AI-Assisted Brainstorming
 
-### Idea 1 — Technical Knowledge Assistant (Prism)
+### Idea 1: Technical Knowledge Assistant (Prism)
 
 **Suggestion:** Build an interactive assistant that helps users navigate technical subjects such as software development, database systems, networking, computer hardware, graphics and artificial intelligence. A user could describe a technical question in ordinary language and receive guidance about the relevant subject and where to begin investigating it.
 
 **How the rules would work:** Associate each knowledge domain with a predefined collection of keywords and phrases. IF the user's input contains terms such as SQL, database or query, THEN classify the request under database systems and provide relevant guidance. IF multiple domains match, THEN request clarification. IF no recognized terms appear, THEN ask the user to describe the request in more detail.
 
-### Idea 2 — Interactive Computer Diagnostic Assistant (Sentinel)
+### Idea 2: Interactive Computer Diagnostic Assistant (Sentinel)
 
 **Suggestion:** Develop an interactive troubleshooting assistant that guides users through common computer problems, including display failures, poor performance, network connectivity, overheating, application errors and storage issues. Rather than immediately recommending a solution, the assistant would ask targeted questions and use the answers to narrow down possible causes.
 
 **How the rules would work:** IF a user reports a black screen, THEN begin a display investigation and ask whether the display cable is loose or disconnected. IF the user confirms that condition, THEN recommend reconnecting the cable. IF the condition is denied or the recommendation does not resolve the issue, THEN investigate another possible cause, such as an incorrect monitor input. The assistant would maintain the current diagnostic session and acknowledge when its available rules cannot establish a cause.
 
-### Idea 3 — Computer Hardware Recommendation Assistant (Vanguard)
+### Idea 3: Computer Hardware Recommendation Assistant (Vanguard)
 
 **Suggestion:** Create an assistant that helps users choose computer components or upgrades based on their budget, intended workload and existing hardware. It could guide someone who wants to improve gaming performance, run development software or perform everyday computing without purchasing unnecessary or incompatible components.
 
@@ -28,7 +28,7 @@
 
 I selected Sentinel because it demonstrates conditional reasoning beyond basic keyword classification. Its interactive diagnostic process evaluates multiple conditions, eliminates unsupported potential causes and continues investigating when an initial recommendation does not resolve the problem.
 
-## Part 2 — Rules and Logic
+## Part 2: Rules and Logic
 
 ### Diagnostic Rules
 
@@ -67,9 +67,9 @@ I selected Sentinel because it demonstrates conditional reasoning beyond basic k
 - IF rules are exhausted, THEN acknowledge diagnostic limitations.
 - IF an answer is invalid, THEN request a supported response.
 
-## Part 3 — Python Implementation
+## Part 3: Python Implementation
 
-Sentinel uses Python input(), if-elif-else statements, dictionaries,
+Sentinel uses Python input(), `if`, `elif`, and `else` statements, dictionaries,
 regular expressions, functions and session variables to implement
 interactive diagnostic reasoning. Comments and docstrings explain
 the implementation.
@@ -92,7 +92,7 @@ Answer diagnostic questions with yes, no or unknown.
 
 Executed on Windows with Python 3.11.15, December 6, 2026.
 
-#### Case 1 — Display and Graphics
+#### Case 1: Display and Graphics
 
 Inputs: My monitor has a black screen; yes; yes; exit.
 
@@ -111,7 +111,7 @@ Actual output:
 
 Exit code: 0.
 
-#### Case 2 — Network Connectivity
+#### Case 2: Network Connectivity
 
 Inputs: I cannot connect to the internet; no; yes; yes; exit.
 
@@ -131,7 +131,7 @@ Actual output:
 
 Exit code: 0.
 
-#### Case 3 — System Performance
+#### Case 3: System Performance
 
 Inputs: My computer is running slowly; yes; no; yes; yes; exit.
 
@@ -158,7 +158,7 @@ These scripted inputs were supplied to the actual Python program.
 The results demonstrate program behavior, not confirmed physical
 computer repairs or exhaustive diagnostic coverage.
 
-## Part 4 — Reflection
+## Part 4: Reflection
 
 Sentinel demonstrates how a rule-based artificial intelligence
 system can use predefined knowledge to assist users with computer
