@@ -14,12 +14,15 @@ BANNER = """
   Hardware and Temperature
   Software and Applications
   Storage
+  Display Brightness
+  Audio and Sound
 
 ----------------------------------------------------------------
 
   help      - Operating instructions
   legend    - Supported diagnostic categories
   status    - Current diagnostic session
+  next      - Begin the next queued concern
   reset     - Begin a new session
   exit      - Close Sentinel
 
@@ -98,6 +101,22 @@ RULES = {
             ("Is the drive reporting errors?",
              "Back up accessible important files and investigate drive health.")
         ]
+    },
+    "Display Brightness": {
+        "keywords": ("brightness", "bright", "dim", "dark", "contrast", "backlight", "glare", "dazzling", "brighter", "dimmer"),
+        "checks": [
+            ("Is the screen too bright?", "Lower brightness in Windows Settings > System > Display, or use the monitor controls."),
+            ("Is the screen too dim?", "Increase brightness in Display settings or on the monitor."),
+            ("Does brightness change unexpectedly?", "Check adaptive brightness settings if available.")
+        ]
+    },
+    "Audio and Sound": {
+        "keywords": ("audio", "sound", "volume", "loud", "quiet", "mute", "speaker", "headphone", "silent", "deafening", "quieter", "louder", "earbuds"),
+        "checks": [
+            ("Is the sound too loud?", "Lower the volume using the taskbar speaker control or volume keys."),
+            ("Is the sound too quiet or absent?", "Check mute, volume and the selected output device in Windows Sound settings."),
+            ("Is sound coming from the wrong device?", "Select the intended output device in Windows Sound settings.")
+        ]
     }
 }
 
@@ -111,7 +130,34 @@ def classify(text):
                for word in data["keywords"]):
             matches.append(category)
 
+    # A monitor mentioned in a brightness request is not itself a display fault.
+    if "Display Brightness" in matches and not re.search(
+            r"\b(black screen|no display|flicker\w*|graphics)\b", text):
+        if "Display and Graphics" in matches:
+            matches.remove("Display and Graphics")
     return matches
+
+
+def preferred_check(category, text):
+    """Start with the condition most directly described by the user."""
+    patterns = {
+        "Display Brightness": (r"\b(too dim|too dark|brighter|increase brightness|raise brightness)\b",),
+        "Audio and Sound": (r"\b(too quiet|silent|no sound|no audio|muted|louder|quieter than usual|cannot hear|can't hear)\b",),
+    }
+    return 1 if any(re.search(pattern, text) for pattern in patterns.get(category, ())) else 0
+
+
+def interpret_answer(text):
+    """Map common conversational replies without treating uncertainty as fact."""
+    text = re.sub(r"[.!?,]+$", "", text.strip().lower().replace("’", "'"))
+    text = " ".join(text.split())
+    if text in {"yes", "y", "yeah", "yep", "correct", "it is", "it does", "that's right", "that worked", "fixed", "yes it is", "yes it does", "yes, it worked"}:
+        return "yes"
+    if text in {"no", "n", "nope", "not really", "it isn't", "it is not", "it doesn't", "not at all", "still slow", "still not working", "didn't work", "no it isn't", "no, it didn't"}:
+        return "no"
+    if text in {"unknown", "unsure", "not sure", "i don't know", "i do not know", "i don't think so", "i do not think so", "probably not", "maybe", "i think so", "not checked", "i haven't checked", "no idea", "how do i check", "how can i tell"}:
+        return "unknown"
+    return None
 
 
 def main():
@@ -122,6 +168,9 @@ def main():
     index = 0
     awaiting_resolution = False
     recommendation = None
+    pending = []
+    descriptions = {}
+    checks = []
 
     while True:
         try:
@@ -139,6 +188,7 @@ def main():
             print("Sentinel: Describe your computer problem.")
             print("Answer diagnostic questions with yes, no, or unknown.")
             print("Example: My monitor has a black screen.")
+            print("Use next for queued concerns, reset to start over, or exit to close.")
             continue
 
         elif text == "legend":
@@ -153,6 +203,8 @@ def main():
             continue
 
         elif text == "reset":
+            pending.clear()
+            descriptions.clear()
             category = None
             index = 0
             awaiting_resolution = False
@@ -162,38 +214,49 @@ def main():
 
         # Identify the diagnostic category.
         if category is None:
+            if pending and text == "next":
+                text = pending.pop(0).lower()
+            if text == "next":
+                print("Sentinel: No remaining concerns.")
+                continue
             exact = [name for name in RULES if name.lower() == text]
             matches = exact or classify(text)
 
             if len(matches) == 1:
                 category = matches[0]
+                if category in pending:
+                    pending.remove(category)
                 index = 0
+                recommendation = None
+                awaiting_resolution = False
+                original = descriptions.pop(category, text)
+                checks = list(RULES[category]["checks"])
+                preferred = preferred_check(category, original)
+                checks.insert(0, checks.pop(preferred))
                 print(f"Sentinel: Investigating {category}.")
-                print("Sentinel:", RULES[category]["checks"][index][0])
+                print("Sentinel:", checks[index][0])
 
             elif len(matches) > 1:
+                pending = list(dict.fromkeys(pending + matches))
+                descriptions.update({name: text for name in matches})
                 print("Sentinel: Multiple categories match.")
-                print("Please select one:")
+                print("Please select one by name, or type next to investigate in order:")
                 for name in matches:
                     print(f"  {name}")
 
             else:
-                print("Sentinel: Please describe the problem in more detail.")
+                print("Sentinel: No supported symptom recognized. Try brightness, sound, black screen, slow computer, internet, overheating, application crash or storage. Type legend for categories or help for instructions.")
 
             continue
 
         # Validate answers before applying conditional rules.
-        if text in ("y", "yes"):
-            answer = "yes"
-        elif text in ("n", "no"):
-            answer = "no"
-        elif text in ("unknown", "unsure", "not sure"):
-            answer = "unknown"
-        else:
-            print("Sentinel: Please answer yes, no, or unknown.")
+        answer = interpret_answer(text)
+        if answer is None:
+            print("Sentinel: Please answer yes, no, or unknown. If you have not checked, say unknown.")
             continue
+        if answer == "unknown" and category == "System Performance" and not awaiting_resolution:
+            print("Sentinel: To check, press Ctrl+Shift+Esc in Windows and examine CPU, Memory and Disk in Task Manager.")
 
-        checks = RULES[category]["checks"]
 
         # Determine whether a recommended action resolved the problem.
         if awaiting_resolution:
@@ -204,6 +267,8 @@ def main():
                 awaiting_resolution = False
                 recommendation = None
                 print("Sentinel: How else can I assist you?")
+                if pending:
+                    print("Sentinel: Remaining concerns: " + ", ".join(pending) + ". Type next to continue.")
                 continue
 
             elif answer == "unknown":
@@ -213,6 +278,7 @@ def main():
 
             else:
                 awaiting_resolution = False
+                recommendation = None
                 index += 1
 
         # Apply the current diagnostic rule.
@@ -237,12 +303,17 @@ def main():
         else:
             print("Sentinel: Available diagnostic rules exhausted.")
             print("The underlying cause remains unconfirmed.")
-            print("Further investigation may require a qualified technician.")
+            if category == "System Performance":
+                print("Sentinel: Check startup apps in Task Manager, available storage in Settings > System > Storage, and pending Windows updates. Save your work before restarting. If slowness persists, seek further diagnosis.")
+            else:
+                print("Further investigation may require a qualified technician.")
             category = None
             index = 0
             recommendation = None
             awaiting_resolution = False
             print("Sentinel: How else can I assist you?")
+            if pending:
+                print("Sentinel: Remaining concerns: " + ", ".join(pending) + ". Type next to continue.")
 
 
 if __name__ == "__main__":
