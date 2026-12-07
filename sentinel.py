@@ -19,6 +19,8 @@ BANNER = """
 
 ----------------------------------------------------------------
 
+  specs     - Examine detected system configuration
+  refresh   - Refresh read-only system inventory
   help      - Operating instructions
   legend    - Supported diagnostic categories
   status    - Current diagnostic session
@@ -103,7 +105,7 @@ RULES = {
         ]
     },
     "Display Brightness": {
-        "keywords": ("brightness", "bright", "dim", "dark", "contrast", "backlight", "glare", "dazzling", "brighter", "dimmer"),
+        "keywords": ("brightness", "brighteness", "bright", "dim", "dark", "contrast", "backlight", "glare", "dazzling", "brighter", "dimmer"),
         "checks": [
             ("Is the screen too bright?", "Lower brightness in Windows Settings > System > Display, or use the monitor controls."),
             ("Is the screen too dim?", "Increase brightness in Display settings or on the monitor."),
@@ -119,6 +121,141 @@ RULES = {
         ]
     }
 }
+
+
+
+# Read-only inventory. Each probe is optional; missing data is never a diagnosis.
+import json
+import platform
+import subprocess
+
+PROBE = r"""
+$ErrorActionPreference = 'Stop'
+function Read-Probe([scriptblock]$Query) {
+    try { & $Query } catch { $null }
+}
+function Decode-ID($Values) {
+    -join ($Values | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
+}
+[ordered]@{
+    os = Read-Probe { Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,TotalVisibleMemorySize,FreePhysicalMemory }
+    computer = Read-Probe { Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,PCSystemType }
+    cpu = @(Read-Probe { Get-CimInstance Win32_Processor | Select-Object Name,LoadPercentage })
+    gpu = @(Read-Probe { Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion })
+    displays = @(Read-Probe {
+        Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorID | Where-Object Active | ForEach-Object {
+            [ordered]@{ id=$_.InstanceName; brand=(Decode-ID $_.ManufacturerName); model=(Decode-ID $_.UserFriendlyName) }
+        }
+    })
+    connections = @(Read-Probe { Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorConnectionParams | Where-Object Active | Select-Object InstanceName,VideoOutputTechnology })
+    brightness = @(Read-Probe { Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness | Where-Object Active | Select-Object InstanceName,CurrentBrightness })
+    audio = @(Read-Probe { Get-CimInstance Win32_SoundDevice | Select-Object Name,Manufacturer,Status })
+    disks = @(Read-Probe { Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,Size,FreeSpace })
+    network = @(Read-Probe { Get-NetAdapter | Select-Object Name,InterfaceDescription,Status })
+} | ConvertTo-Json -Depth 5 -Compress
+"""
+
+def inventory():
+    if platform.system() != "Windows":
+        return {}, "Windows inventory unavailable on " + platform.system()
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + PROBE],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=25)
+        if result.returncode:
+            return {}, "Windows inventory query failed."
+        data = json.loads(result.stdout)
+        if not isinstance(data, dict):
+            return {}, "Unexpected inventory format."
+        return data, "Read-only Windows inventory collected; missing fields are unknown."
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return {}, "Inventory unavailable or timed out."
+
+def rows(data, key):
+    value = data.get(key)
+    if isinstance(value, dict):
+        return [value]
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+BRANDS = {"DEL":"Dell", "ACR":"Acer", "SAM":"Samsung", "GSM":"LG",
+          "AUS":"ASUS", "HWP":"HP", "HPN":"HP", "LEN":"Lenovo",
+          "SNY":"Sony", "VIZ":"Vizio", "PHL":"Philips", "BNQ":"BenQ",
+          "MSI":"MSI", "AOC":"AOC"}
+
+def show_inventory(data, note):
+    print("Sentinel:", note)
+    for key in ("os", "computer", "cpu", "gpu", "displays", "connections",
+                "brightness", "audio", "disks", "network"):
+        items = rows(data, key)
+        print(key + ":")
+        if not items:
+            print("  Unknown / unavailable")
+        for item in items:
+            # Do not print device instance identifiers or serial numbers.
+            print("  " + "; ".join(
+                str(k) + "=" + str(BRANDS.get(v, v) if k == "brand" and isinstance(v, str) else v)
+                for k, v in item.items() if k not in ("id", "InstanceName") and v is not None))
+
+def context_guidance(category, data, description):
+    """Correlate the current intent with measured configuration, not guesses."""
+    if category == "Display Brightness":
+        displays = rows(data, "displays")
+        connections = {r.get("InstanceName"): r.get("VideoOutputTechnology")
+                       for r in rows(data, "connections") if r.get("InstanceName")}
+        controls = {r.get("InstanceName"): r.get("CurrentBrightness")
+                    for r in rows(data, "brightness") if r.get("InstanceName")}
+        for d in displays:
+            ident = d.get("id")
+            brand = BRANDS.get(d.get("brand"), d.get("brand") or "Unknown brand")
+            model = d.get("model") or "Unknown model"
+            connection = connections.get(ident)
+            print("Sentinel: Detected display:", brand, model,
+                  "| connection:", {4:"DVI",5:"HDMI",10:"DisplayPort",11:"Embedded DisplayPort",6:"LVDS",2147483648:"Internal"}.get(connection,"Unknown"))
+            if ident and ident in controls:
+                print("Sentinel: Reported brightness:", controls[ident], "%.")
+        if len(displays) > 1:
+            print("Sentinel: Multiple displays detected. Use Settings > System > Display > Identify to locate the affected screen.")
+        if controls:
+            print("Sentinel: A brightness-capable display was detected. Use Settings > System > Display > Brightness if the slider is available for the affected screen.")
+        if any(connections.get(d.get("id")) in (4,5,10) for d in displays):
+            print("Sentinel: An external digital display was detected. Use its physical menu or TV remote if Windows has no brightness slider. HDMI alone does not establish that a display is a TV.")
+        print("Sentinel: For a brand/model-specific menu, use the exact model's official manual; menu paths are not inferred from brand alone.")
+    elif category == "Audio and Sound":
+        for item in rows(data, "audio"):
+            print("Sentinel: Detected audio controller:", item.get("Name") or "Unknown")
+        print("Sentinel: Controllers do not establish the active playback endpoint. Open Settings > System > Sound and examine Output. Select the intended speakers, headphones or HDMI display; use Volume or Volume mixer for the affected app.")
+    elif category == "System Performance":
+        for cpu in rows(data, "cpu"):
+            load = cpu.get("LoadPercentage")
+            if isinstance(load, (int,float)):
+                print("Sentinel: CPU snapshot:", cpu.get("Name"), load, "%.")
+                if load >= 85:
+                    print("Sentinel: High CPU snapshot; inspect Task Manager > Processes sorted by CPU. A single sample does not prove sustained load.")
+        for os in rows(data, "os"):
+            total, free = os.get("TotalVisibleMemorySize"), os.get("FreePhysicalMemory")
+            if isinstance(total,(int,float)) and total > 0 and isinstance(free,(int,float)):
+                used = 100*(1-free/total)
+                print(f"Sentinel: Physical memory snapshot: {used:.1f}% used.")
+                if used >= 85:
+                    print("Sentinel: High memory usage; inspect Task Manager > Processes sorted by Memory.")
+    if category in ("System Performance", "Storage"):
+        for disk in rows(data, "disks"):
+            size, free = disk.get("Size"), disk.get("FreeSpace")
+            if isinstance(size,(int,float)) and size > 0 and isinstance(free,(int,float)):
+                pct = 100*free/size
+                print(f"Sentinel: {disk.get('DeviceID')} free space: {pct:.1f}% ({free/1073741824:.1f} GiB).")
+                if pct < 10:
+                    print("Sentinel: Low free space; review Settings > System > Storage. Do not delete unfamiliar system files.")
+    elif category == "Network Connectivity":
+        for adapter in rows(data, "network"):
+            print("Sentinel: Adapter:", adapter.get("Name"), "|", adapter.get("Status"))
+        print("Sentinel: Adapter status alone does not prove internet connectivity.")
+    elif category == "Display and Graphics":
+        for gpu in rows(data, "gpu"):
+            print("Sentinel: Graphics adapter:", gpu.get("Name"), "| driver:", gpu.get("DriverVersion"))
+    elif category == "Hardware and Temperature":
+        print("Sentinel: Reliable CPU/GPU temperatures are not available through this inventory. Do not infer overheating from CPU utilization.")
 
 
 def classify(text):
@@ -168,6 +305,8 @@ def main():
     index = 0
     awaiting_resolution = False
     recommendation = None
+    data, note = inventory()
+    print("Sentinel:", note)
     pending = []
     descriptions = {}
     checks = []
@@ -184,11 +323,17 @@ def main():
             print("Sentinel: Session closed.")
             break
 
+        elif text in ("specs", "refresh"):
+            if text == "refresh":
+                data, note = inventory()
+            show_inventory(data, note)
+            continue
+
         elif text == "help":
             print("Sentinel: Describe your computer problem.")
             print("Answer diagnostic questions with yes, no, or unknown.")
             print("Example: My monitor has a black screen.")
-            print("Use next for queued concerns, reset to start over, or exit to close.")
+            print("Use specs to examine hardware, refresh to update readings, next for queued concerns, reset to start over, or exit to close.")
             continue
 
         elif text == "legend":
@@ -234,6 +379,7 @@ def main():
                 preferred = preferred_check(category, original)
                 checks.insert(0, checks.pop(preferred))
                 print(f"Sentinel: Investigating {category}.")
+                context_guidance(category, data, original)
                 print("Sentinel:", checks[index][0])
 
             elif len(matches) > 1:
@@ -251,6 +397,10 @@ def main():
 
         # Validate answers before applying conditional rules.
         answer = interpret_answer(text)
+        if text in ("how do i check", "how can i tell", "how do i check?") and category == "System Performance" and not awaiting_resolution:
+            print("Sentinel: Press Ctrl+Shift+Esc, open Processes, and examine the CPU, Memory or Disk column relevant to the current question.")
+            print("Sentinel:", checks[index][0])
+            continue
         if answer is None:
             print("Sentinel: Please answer yes, no, or unknown. If you have not checked, say unknown.")
             continue
